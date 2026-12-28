@@ -1185,6 +1185,22 @@ async function syncNow() {
   syncInFlight = true;
   setSyncStatus('syncing');
   try {
+    if (!syncSettings.gistId) {
+      try {
+        const gists = await githubRequest('/gists?per_page=100');
+        if (Array.isArray(gists)) {
+          const match = gists.find((gist) => gist.description === 'Расходы — данные приложения'
+            && gist.files && gist.files['expenses.json'])
+            || gists.find((gist) => gist.files && gist.files['expenses.json']);
+          if (match) {
+            syncSettings.gistId = match.id;
+            saveSyncSettings();
+          }
+        }
+      } catch (error) {
+        if (error.status === 401) throw error;
+      }
+    }
     let remote = { version: 2, expenses: [], deleted: {} };
     if (syncSettings.gistId) {
       try {
