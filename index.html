@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Расходы">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#ffeede" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#221b2e" media="(prefers-color-scheme: dark)">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <title>Расходы — калькулятор финансов</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div>
+        <h1>Расходы</h1>
+      </div>
+      <div class="toolbar">
+        <label class="period-label">Период
+          <select id="period"></select>
+        </label>
+        <div class="btn-group">
+          <button type="button" class="btn ghost" id="quick-open">Быстрый ввод</button>
+          <button type="button" class="btn ghost" id="export-csv">Экспорт CSV</button>
+          <button type="button" class="btn ghost" id="export-json">Бэкап</button>
+          <label class="btn ghost">Импорт<input type="file" id="import-json" accept=".json,application/json" hidden></label>
+        </div>
+      </div>
+    </header>
+
+    <section class="cards" aria-label="Сводка за период">
+      <article class="card">
+        <span class="card-label">Всего за период</span>
+        <strong class="card-value" id="stat-total">0 ₽</strong>
+      </article>
+      <article class="card">
+        <span class="card-label">Операций</span>
+        <strong class="card-value" id="stat-count">0</strong>
+      </article>
+      <article class="card">
+        <span class="card-label">Средний чек</span>
+        <strong class="card-value" id="stat-avg">—</strong>
+      </article>
+      <article class="card">
+        <span class="card-label">Топ-категория</span>
+        <strong class="card-value small" id="stat-top">—</strong>
+        <span class="card-sub" id="stat-top-sum"></span>
+      </article>
+    </section>
+
+    <div class="grid">
+      <section class="panel form-panel">
+        <h2>
+          <span class="win-title" id="form-title">Новый расход</span>
+          <span class="win-buttons">
+            <button type="button" class="win-btn" data-win="min" aria-label="Свернуть окно" title="Свернуть"></button>
+            <button type="button" class="win-btn" data-win="max" aria-label="Развернуть окно" title="Развернуть"></button>
+            <button type="button" class="win-btn" data-win="close" aria-label="Закрыть окно" title="Закрыть"></button>
+          </span>
+        </h2>
+        <form id="expense-form" novalidate>
+          <label class="field">Сумма
+            <input id="amount" type="number" inputmode="decimal" min="0.01" step="0.01" placeholder="0,00" required>
+          </label>
+          <label class="field">Категория
+            <select id="category" required></select>
+          </label>
+          <label class="field">Дата
+            <input id="date" type="date" required>
+          </label>
+          <label class="field">Комментарий
+            <input id="note" type="text" maxlength="100" placeholder="Необязательно">
+          </label>
+          <div class="form-actions">
+            <button type="submit" class="btn primary" id="submit-btn">Добавить расход</button>
+            <button type="button" class="btn ghost" id="cancel-btn" hidden>Отмена</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel stats-panel">
+        <h2>
+          <span class="win-title">Статистика</span>
+          <span class="win-buttons">
+            <button type="button" class="win-btn" data-win="min" aria-label="Свернуть окно" title="Свернуть"></button>
+            <button type="button" class="win-btn" data-win="max" aria-label="Развернуть окно" title="Развернуть"></button>
+            <button type="button" class="win-btn" data-win="close" aria-label="Закрыть окно" title="Закрыть"></button>
+          </span>
+        </h2>
+        <div class="stats-grid">
+          <div class="donut-wrap">
+            <svg id="donut" viewBox="0 0 220 220" role="img" aria-label="Расходы по категориям"></svg>
+          </div>
+          <ul class="legend" id="legend"></ul>
+        </div>
+        <h3 id="bars-title">Расходы по месяцам</h3>
+        <div class="bars" id="bars"></div>
+      </section>
+    </div>
+
+    <section class="panel list-panel">
+      <h2>
+        <span class="win-title">История</span>
+        <span class="win-buttons">
+          <button type="button" class="win-btn" data-win="min" aria-label="Свернуть окно" title="Свернуть"></button>
+          <button type="button" class="win-btn" data-win="max" aria-label="Развернуть окно" title="Развернуть"></button>
+          <button type="button" class="win-btn" data-win="close" aria-label="Закрыть окно" title="Закрыть"></button>
+        </span>
+      </h2>
+      <div class="list-filters">
+        <input id="search" type="search" placeholder="Поиск по комментарию">
+        <select id="category-filter"></select>
+      </div>
+      <ul class="expense-list" id="expense-list"></ul>
+      <p class="empty" id="empty-list" hidden>Пока нет расходов за выбранный период. Добавьте первый — и здесь появится история.</p>
+    </section>
+  </div>
+
+  <div class="taskbar" id="taskbar" hidden></div>
+
+  <div class="modal-backdrop" id="modal" hidden>
+    <div class="modal-window panel" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <h2 id="modal-title">Быстрый ввод</h2>
+      <p class="modal-hint" id="quick-hint">Каждая строка — один расход: <code>250 кафе обед</code>, <code>вчера 350 такси</code>, <code>28.12 500 аптека</code> или как в CSV: <code>дата;категория;сумма;комментарий</code>.</p>
+      <textarea id="quick-text" rows="5" spellcheck="false" placeholder="250 кафе обед&#10;1200 продукты&#10;вчера 350 такси"></textarea>
+      <ul class="quick-preview" id="quick-preview" hidden></ul>
+      <p class="modal-note" id="quick-errors" hidden></p>
+      <p class="modal-hint" id="backup-summary" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="btn primary" id="quick-add" disabled>Добавить</button>
+        <button type="button" class="btn primary" id="backup-merge" hidden>Объединить</button>
+        <button type="button" class="btn ghost" id="backup-replace" hidden>Заменить всё</button>
+        <button type="button" class="btn ghost" id="modal-cancel">Отмена</button>
+      </div>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
