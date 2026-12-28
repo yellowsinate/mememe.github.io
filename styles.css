@@ -936,6 +936,49 @@ body.has-taskbar .app {
   margin-top: 14px;
 }
 
+.sync-dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--muted);
+  background: transparent;
+}
+
+.sync-dot.sync-off {
+  border-color: var(--muted);
+  background: transparent;
+}
+
+.sync-dot.sync-ok {
+  border-color: var(--line);
+  background: #7fd99a;
+}
+
+.sync-dot.sync-syncing {
+  border-color: var(--line);
+  background: #ffd489;
+}
+
+.sync-dot.sync-error {
+  border-color: var(--line);
+  background: #f08a8f;
+}
+
+#sync-panel .field {
+  margin-bottom: 10px;
+}
+
+.sync-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.sync-status.is-error {
+  color: var(--danger);
+}
+
 [hidden] {
   display: none !important;
 }

@@ -29,6 +29,7 @@
           <button type="button" class="btn ghost" id="export-csv">Экспорт CSV</button>
           <button type="button" class="btn ghost" id="export-json">Бэкап</button>
           <label class="btn ghost">Импорт<input type="file" id="import-json" accept=".json,application/json" hidden></label>
+          <button type="button" class="btn ghost" id="sync-open" title="Синхронизация с GitHub">Облако<span class="sync-dot sync-off" id="sync-dot" aria-hidden="true"></span></button>
         </div>
       </div>
     </header>
@@ -131,10 +132,20 @@
       <ul class="quick-preview" id="quick-preview" hidden></ul>
       <p class="modal-note" id="quick-errors" hidden></p>
       <p class="modal-hint" id="backup-summary" hidden></p>
+      <div id="sync-panel" hidden>
+        <p class="modal-hint">Расходы будут сохраняться в приватном GitHub-гисте и синхронизироваться между устройствами. Нужен токен: GitHub → Settings → Developer settings → Personal access tokens (classic) → Generate new token → галочка <code>gist</code>.</p>
+        <label class="field">Токен GitHub
+          <input id="sync-token" type="password" autocomplete="off" spellcheck="false" placeholder="ghp_...">
+        </label>
+        <p class="sync-status" id="sync-status"></p>
+      </div>
       <div class="modal-actions">
         <button type="button" class="btn primary" id="quick-add" disabled>Добавить</button>
         <button type="button" class="btn primary" id="backup-merge" hidden>Объединить</button>
         <button type="button" class="btn ghost" id="backup-replace" hidden>Заменить всё</button>
+        <button type="button" class="btn primary" id="sync-connect" hidden>Подключить</button>
+        <button type="button" class="btn primary" id="sync-push" hidden>Синхронизировать</button>
+        <button type="button" class="btn ghost" id="sync-disconnect" hidden>Отключить</button>
         <button type="button" class="btn ghost" id="modal-cancel">Отмена</button>
       </div>
     </div>

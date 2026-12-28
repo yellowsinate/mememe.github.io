@@ -1,4 +1,6 @@
 const STORAGE_KEY = 'finance-expenses-v1';
+const DELETED_KEY = 'finance-tombstones-v1';
+const SYNC_KEY = 'finance-settings-v1';
 
 const CATEGORIES = [
   { id: 'food', name: 'Продукты', color: '#7fd99a' },
@@ -178,12 +180,25 @@ const els = {
   backupReplace: document.getElementById('backup-replace'),
   modalCancel: document.getElementById('modal-cancel'),
   taskbar: document.getElementById('taskbar'),
+  syncOpen: document.getElementById('sync-open'),
+  syncDot: document.getElementById('sync-dot'),
+  syncPanel: document.getElementById('sync-panel'),
+  syncToken: document.getElementById('sync-token'),
+  syncStatus: document.getElementById('sync-status'),
+  syncConnect: document.getElementById('sync-connect'),
+  syncPush: document.getElementById('sync-push'),
+  syncDisconnect: document.getElementById('sync-disconnect'),
 };
 
 let expenses = loadExpenses();
+let deletedIds = loadDeletedIds();
+let syncSettings = loadSyncSettings();
 let editingId = null;
 let quickState = { entries: [], errors: [] };
 let pendingBackup = null;
+let syncTimer = null;
+let syncInFlight = false;
+let syncStatus = { state: 'off', message: '' };
 const filter = { period: 'all', category: 'all', search: '' };
 
 function uid() {
@@ -282,6 +297,9 @@ function normalizeExpense(raw) {
     date,
     note: typeof raw.note === 'string' ? raw.note.slice(0, 100) : '',
     createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : Date.now(),
+    updatedAt: Number.isFinite(raw.updatedAt)
+      ? raw.updatedAt
+      : (Number.isFinite(raw.createdAt) ? raw.createdAt : Date.now()),
   };
 }
 
@@ -302,6 +320,54 @@ function saveExpenses() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(expenses));
   } catch {
     alert('Не удалось сохранить данные: хранилище браузера недоступно.');
+  }
+}
+
+function loadDeletedIds() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DELETED_KEY) || '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const result = {};
+      for (const [id, ts] of Object.entries(parsed)) {
+        if (typeof ts === 'number' && Number.isFinite(ts)) result[id] = ts;
+      }
+      return result;
+    }
+  } catch {
+    return {};
+  }
+  return {};
+}
+
+function saveDeletedIds() {
+  try {
+    localStorage.setItem(DELETED_KEY, JSON.stringify(deletedIds));
+  } catch {
+    alert('Не удалось сохранить данные: хранилище браузера недоступно.');
+  }
+}
+
+function loadSyncSettings() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SYNC_KEY) || '{}');
+    if (parsed && typeof parsed === 'object') {
+      return {
+        token: typeof parsed.token === 'string' ? parsed.token : '',
+        gistId: typeof parsed.gistId === 'string' ? parsed.gistId : '',
+        lastSync: Number.isFinite(parsed.lastSync) ? parsed.lastSync : 0,
+      };
+    }
+  } catch {
+    return { token: '', gistId: '', lastSync: 0 };
+  }
+  return { token: '', gistId: '', lastSync: 0 };
+}
+
+function saveSyncSettings() {
+  try {
+    localStorage.setItem(SYNC_KEY, JSON.stringify(syncSettings));
+  } catch {
+    alert('Не удалось сохранить настройки: хранилище браузера недоступно.');
   }
 }
 
@@ -544,15 +610,17 @@ function handleFormSubmit(event) {
 
   if (editingId) {
     const expense = expenses.find((item) => item.id === editingId);
-    if (expense) Object.assign(expense, { amount, category, date, note });
+    if (expense) Object.assign(expense, { amount, category, date, note, updatedAt: Date.now() });
     resetForm(false);
   } else {
-    expenses.push({ id: uid(), amount, category, date, note, createdAt: Date.now() });
+    const now = Date.now();
+    expenses.push({ id: uid(), amount, category, date, note, createdAt: now, updatedAt: now });
     resetForm(true);
   }
 
   saveExpenses();
   renderAll();
+  scheduleSync();
 }
 
 function handleListClick(event) {
@@ -573,9 +641,12 @@ function handleListClick(event) {
     const name = categoryById.get(expense.category)?.name || expense.category;
     if (!confirm(`Удалить расход «${name}» на ${formatMoney(expense.amount)}?`)) return;
     expenses = expenses.filter((item) => item.id !== id);
+    deletedIds[id] = Date.now();
+    saveDeletedIds();
     if (editingId === id) resetForm(false);
     saveExpenses();
     renderAll();
+    scheduleSync();
   }
 }
 
@@ -864,6 +935,7 @@ function openQuickDialog() {
   els.quickAdd.hidden = false;
   els.backupMerge.hidden = true;
   els.backupReplace.hidden = true;
+  els.syncPanel.hidden = true;
   els.quickAdd.disabled = true;
   els.quickAdd.textContent = 'Добавить';
   els.quickPreview.hidden = true;
@@ -896,6 +968,7 @@ function openBackupDialog(imported) {
   els.backupMerge.hidden = false;
   els.backupMerge.disabled = newCount === 0;
   els.backupReplace.hidden = false;
+  els.syncPanel.hidden = true;
   els.modal.hidden = false;
   els.backupMerge.focus();
 }
@@ -917,11 +990,13 @@ function commitQuick() {
       date: entry.date,
       note: entry.note,
       createdAt: base + index,
+      updatedAt: base + index,
     });
   });
   saveExpenses();
   renderAll();
   closeModal();
+  scheduleSync();
 }
 
 function handleBackupMerge() {
@@ -932,19 +1007,31 @@ function handleBackupMerge() {
     if (seen.has(item.id)) continue;
     seen.add(item.id);
     added.push(item);
+    delete deletedIds[item.id];
   }
   expenses = [...expenses, ...added];
   saveExpenses();
   renderAll();
   closeModal();
+  scheduleSync();
 }
 
 function handleBackupReplace() {
   if (!pendingBackup) return;
+  const importedIds = new Set(pendingBackup.map((item) => item.id));
+  const removedAt = Date.now();
+  for (const item of pendingBackup) {
+    delete deletedIds[item.id];
+  }
+  for (const item of expenses) {
+    if (!importedIds.has(item.id)) deletedIds[item.id] = removedAt;
+  }
   expenses = pendingBackup;
+  saveDeletedIds();
   saveExpenses();
   renderAll();
   closeModal();
+  scheduleSync();
 }
 
 function updateMaximizedState() {
@@ -1003,6 +1090,215 @@ function handleTaskbarClick(event) {
   }
 }
 
+function localSyncState() {
+  return { version: 2, expenses, deleted: { ...deletedIds } };
+}
+
+function normalizeSyncState(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const list = Array.isArray(source.expenses) ? source.expenses : [];
+  const expenseList = list.map(normalizeExpense).filter(Boolean);
+  const deleted = {};
+  if (source.deleted && typeof source.deleted === 'object' && !Array.isArray(source.deleted)) {
+    for (const [id, ts] of Object.entries(source.deleted)) {
+      if (typeof ts === 'number' && Number.isFinite(ts)) deleted[id] = ts;
+    }
+  }
+  return { version: 2, expenses: expenseList, deleted };
+}
+
+function mergeSyncStates(first, second) {
+  const byId = new Map();
+  for (const expense of [...first.expenses, ...second.expenses]) {
+    const previous = byId.get(expense.id);
+    if (!previous || (expense.updatedAt || 0) > (previous.updatedAt || 0)) byId.set(expense.id, expense);
+  }
+  const deleted = { ...first.deleted };
+  for (const [id, ts] of Object.entries(second.deleted)) {
+    if (!deleted[id] || ts > deleted[id]) deleted[id] = ts;
+  }
+  for (const id of Object.keys(deleted)) byId.delete(id);
+  return { version: 2, expenses: [...byId.values()], deleted };
+}
+
+function syncSignature(state) {
+  const sortedExpenses = [...state.expenses].sort((a, b) => a.id.localeCompare(b.id));
+  const sortedDeleted = Object.fromEntries(Object.entries(state.deleted).sort(([a], [b]) => a.localeCompare(b)));
+  return JSON.stringify({ expenses: sortedExpenses, deleted: sortedDeleted });
+}
+
+async function githubRequest(path, options = {}) {
+  const response = await fetch(`https://api.github.com${path}`, {
+    ...options,
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${syncSettings.token}`,
+      ...(options.headers || {}),
+    },
+  });
+  if (!response.ok) {
+    const error = new Error(response.status === 401 ? 'неверный токен' : `GitHub ответил ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
+  return response.json();
+}
+
+function updateSyncStatusText() {
+  if (!els.syncStatus) return;
+  els.syncStatus.classList.toggle('is-error', syncStatus.state === 'error');
+  let text;
+  if (!syncSettings.token) {
+    text = 'Синхронизация выключена: расходы хранятся только в этом браузере.';
+  } else if (syncStatus.state === 'syncing') {
+    text = 'Синхронизация…';
+  } else if (syncStatus.state === 'error') {
+    text = `Ошибка синхронизации: ${syncStatus.message}. Данные сохранены локально, попробуем позже.`;
+  } else if (syncStatus.state === 'ok') {
+    const time = syncSettings.lastSync
+      ? new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(syncSettings.lastSync))
+      : '—';
+    text = `Синхронизировано (${time}). Гист: ${syncSettings.gistId}.`;
+  } else {
+    text = 'Синхронизация подключена. Нажмите «Синхронизировать».';
+  }
+  els.syncStatus.textContent = text;
+}
+
+function updateSyncUi() {
+  if (els.syncDot) els.syncDot.className = `sync-dot sync-${syncStatus.state}`;
+  updateSyncStatusText();
+}
+
+function setSyncStatus(state, message) {
+  syncStatus = { state, message: message || '' };
+  updateSyncUi();
+}
+
+async function syncNow() {
+  if (!syncSettings.token) return false;
+  if (syncInFlight) {
+    scheduleSync();
+    return false;
+  }
+  syncInFlight = true;
+  setSyncStatus('syncing');
+  try {
+    let remote = { version: 2, expenses: [], deleted: {} };
+    if (syncSettings.gistId) {
+      try {
+        const gist = await githubRequest(`/gists/${syncSettings.gistId}`);
+        const file = gist.files && gist.files['expenses.json'];
+        if (file && file.content) {
+          try {
+            remote = normalizeSyncState(JSON.parse(file.content));
+          } catch {
+            remote = { version: 2, expenses: [], deleted: {} };
+          }
+        }
+      } catch (error) {
+        if (error.status === 404) {
+          syncSettings.gistId = '';
+          saveSyncSettings();
+        } else {
+          throw error;
+        }
+      }
+    }
+    const merged = mergeSyncStates(remote, localSyncState());
+    const payload = JSON.stringify(merged, null, 2);
+    if (!syncSettings.gistId) {
+      const created = await githubRequest('/gists', {
+        method: 'POST',
+        body: JSON.stringify({
+          description: 'Расходы — данные приложения',
+          public: false,
+          files: { 'expenses.json': { content: payload } },
+        }),
+      });
+      syncSettings.gistId = created.id;
+      saveSyncSettings();
+    } else if (syncSignature(remote) !== syncSignature(merged)) {
+      await githubRequest(`/gists/${syncSettings.gistId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ files: { 'expenses.json': { content: payload } } }),
+      });
+    }
+    expenses = merged.expenses;
+    deletedIds = merged.deleted;
+    saveExpenses();
+    saveDeletedIds();
+    renderAll();
+    syncSettings.lastSync = Date.now();
+    saveSyncSettings();
+    setSyncStatus('ok');
+    return true;
+  } catch (error) {
+    setSyncStatus('error', error && error.message ? error.message : 'нет связи');
+    return false;
+  } finally {
+    syncInFlight = false;
+  }
+}
+
+function scheduleSync() {
+  if (!syncSettings.token) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => {
+    syncNow();
+  }, 400);
+}
+
+function openSyncDialog() {
+  els.modalTitle.textContent = 'Синхронизация';
+  els.quickHint.hidden = true;
+  els.quickText.hidden = true;
+  els.quickPreview.hidden = true;
+  els.quickErrors.hidden = true;
+  els.backupSummary.hidden = true;
+  els.quickAdd.hidden = true;
+  els.backupMerge.hidden = true;
+  els.backupReplace.hidden = true;
+  els.syncPanel.hidden = false;
+  const connected = Boolean(syncSettings.token);
+  els.syncToken.value = syncSettings.token || '';
+  els.syncConnect.hidden = connected;
+  els.syncPush.hidden = !connected;
+  els.syncDisconnect.hidden = !connected;
+  updateSyncStatusText();
+  els.modal.hidden = false;
+  if (!connected) els.syncToken.focus();
+}
+
+async function handleSyncConnect() {
+  const token = els.syncToken.value.trim();
+  if (!token) {
+    setSyncStatus('error', 'вставьте токен GitHub');
+    return;
+  }
+  syncSettings.token = token;
+  syncSettings.gistId = '';
+  saveSyncSettings();
+  const ok = await syncNow();
+  if (ok) {
+    els.syncConnect.hidden = true;
+    els.syncPush.hidden = false;
+    els.syncDisconnect.hidden = false;
+  }
+}
+
+function handleSyncDisconnect() {
+  clearTimeout(syncTimer);
+  syncSettings = { token: '', gistId: '', lastSync: 0 };
+  saveSyncSettings();
+  setSyncStatus('off');
+  els.syncToken.value = '';
+  els.syncConnect.hidden = false;
+  els.syncPush.hidden = true;
+  els.syncDisconnect.hidden = true;
+}
+
 function bindEvents() {
   els.form.addEventListener('submit', handleFormSubmit);
   els.cancelBtn.addEventListener('click', () => resetForm(false));
@@ -1029,6 +1325,12 @@ function bindEvents() {
   els.quickAdd.addEventListener('click', commitQuick);
   els.backupMerge.addEventListener('click', handleBackupMerge);
   els.backupReplace.addEventListener('click', handleBackupReplace);
+  els.syncOpen.addEventListener('click', openSyncDialog);
+  els.syncConnect.addEventListener('click', handleSyncConnect);
+  els.syncPush.addEventListener('click', () => {
+    syncNow();
+  });
+  els.syncDisconnect.addEventListener('click', handleSyncDisconnect);
   els.modalCancel.addEventListener('click', closeModal);
   els.modal.addEventListener('click', (event) => {
     if (event.target === els.modal) closeModal();
@@ -1055,6 +1357,8 @@ function init() {
   els.date.value = todayISO();
   bindEvents();
   renderAll();
+  updateSyncUi();
+  if (syncSettings.token) syncNow();
 }
 
 init();
